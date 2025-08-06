@@ -1,0 +1,17 @@
+fastapi
+uvicorn
+python-multipart
+redis
+openai
+PyMuPDF
+langchain
+sentence-transformers
+markdownify
+beautifulsoup4
+pymilvus
+python-dotenv
+python-docx
+pdfplumber
+numpy
+pandas
+websockets

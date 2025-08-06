@@ -1,0 +1,77 @@
+{
+  "connectivity": {
+    "Backend Health": {
+      "success": true,
+      "details": "All services healthy: ['redis', 'milvus', 'rag_pipeline', 'session_manager']"
+    },
+    "Redis Service": {
+      "success": true,
+      "details": "Session storage and caching"
+    },
+    "Milvus Service": {
+      "success": false,
+      "details": "Vector database for embeddings"
+    },
+    "Rag_Pipeline Service": {
+      "success": true,
+      "details": "Main processing pipeline"
+    },
+    "Session_Manager Service": {
+      "success": true,
+      "details": "Session and chat management"
+    },
+    "Frontend Access": {
+      "success": false,
+      "details": "HTTPConnectionPool(host='localhost', port=3000): Max retries exceeded with url: / (Caused by NewConnectionError('<urllib3.connection.HTTPConnection object at 0x0000016315503200>: Failed to establish a new connection: [WinError 10061] No connection could be made because the target machine actively refused it'))"
+    }
+  },
+  "session_management": {
+    "Session Creation": {
+      "success": true,
+      "details": "Session: sess_1754330..., Tab: tab_17543306..."
+    },
+    "Session Stats": {
+      "success": true,
+      "details": "Tabs: 1, Messages: 0"
+    }
+  },
+  "document_upload": {
+    "Document Upload": {
+      "success": true,
+      "details": "Processed 1 files, 1 chunks"
+    },
+    "Hybrid Retriever": {
+      "success": true,
+      "details": "Search index built"
+    }
+  },
+  "query_processing": {
+    "Basic retrieval Query": {
+      "success": true,
+      "details": "Sources: 2, Confidence: 95%, Time: 3.69s"
+    },
+    "Multi-tier retrieval Query": {
+      "success": true,
+      "details": "Sources: 1, Confidence: 85%, Time: 4.68s"
+    },
+    "Specific reference Query": {
+      "success": true,
+      "details": "Sources: 1, Confidence: 85%, Time: 2.38s"
+    },
+    "Follow-up question Query": {
+      "success": true,
+      "details": "Sources: 1, Confidence: 85%, Time: 2.66s"
+    }
+  },
+  "redis_integration": {
+    "Chat History Persistence": {
+      "success": true,
+      "details": "8 messages stored"
+    },
+    "Session State Persistence": {
+      "success": true,
+      "details": "Messages: 8, Docs: 1"
+    }
+  },
+  "overall_score": 87
+}
