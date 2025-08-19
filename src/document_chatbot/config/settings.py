@@ -44,11 +44,23 @@ class Settings(BaseSettings):
     
     # Reranking
     enable_reranking: bool = os.getenv("ENABLE_RERANKING", "true").lower() == "true"
-    reranker_model: str = os.getenv("RERANKER_MODEL", "cross-encoder/ms-marco-MiniLM-L-6-v2")
+    reranker_model: str = os.getenv("RERANKER_MODEL", "BAAI/bge-reranker-v2-m3")
+    
+    # BM25 & Retrieval Configuration
+    enable_stemming: bool = os.getenv("ENABLE_STEMMING", "true").lower() == "true"
+    bm25_k1: float = float(os.getenv("BM25_K1", "1.2"))
+    bm25_b: float = float(os.getenv("BM25_B", "0.75"))
+    retrieval_top_k: int = int(os.getenv("RETRIEVAL_TOP_K", "5"))
+    rerank_top_k: int = int(os.getenv("RERANK_TOP_K", "3"))
+    
+    # Framework Configurability  
+    max_file_size_mb: int = int(os.getenv("MAX_FILE_SIZE_MB", "50"))
+    max_files_per_upload: int = int(os.getenv("MAX_FILES_PER_UPLOAD", "10"))
+    enable_auto_correction: bool = os.getenv("ENABLE_AUTO_CORRECTION", "false").lower() == "true"
     
     # Redis Configuration
     redis_host: str = os.getenv("REDIS_HOST", "localhost")
-    redis_port: int = int(os.getenv("REDIS_PORT", "6379"))
+    redis_port: int = int(os.getenv("REDIS_PORT", "6380"))
     redis_db: int = int(os.getenv("REDIS_DB", "0"))
     redis_password: str = os.getenv("REDIS_PASSWORD", "")
     

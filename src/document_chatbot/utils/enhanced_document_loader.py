@@ -7,35 +7,52 @@ from pathlib import Path
 from dataclasses import dataclass
 import tempfile
 
-from langchain.schema import Document
+# Import with fallback for LangChain
+try:
+    from langchain.schema import Document  # type: ignore
+except ImportError:
+    try:
+        from langchain_core.documents import Document  # type: ignore
+    except ImportError:
+        # Fallback Document class if LangChain not available
+        class Document:
+            def __init__(self, page_content: str, metadata: dict = None):
+                self.page_content = page_content
+                self.metadata = metadata or {}
 
 logger = logging.getLogger(__name__)
 
 # Import libraries with fallbacks
 try:
-    import pandas as pd
+    import pandas as pd  # type: ignore
     PANDAS_AVAILABLE = True
 except ImportError:
     logger.warning("pandas not available - Excel/CSV support limited")
     PANDAS_AVAILABLE = False
+    pd = None
 
 try:
-    import PyMuPDF as fitz
+    import fitz  # type: ignore # PyMuPDF
     PYMUPDF_AVAILABLE = True
 except ImportError:
-    logger.warning("PyMuPDF not available - PDF support limited")
-    PYMUPDF_AVAILABLE = False
+    try:
+        import PyMuPDF as fitz # type: ignore
+        PYMUPDF_AVAILABLE = True
+    except ImportError:
+        logger.warning("PyMuPDF not available - PDF support limited")
+        PYMUPDF_AVAILABLE = False
+        fitz = None
 
 try:
-    from docx import Document as DocxDocument
+    from docx import Document as DocxDocument # type: ignore
     DOCX_AVAILABLE = True
 except ImportError:
     logger.warning("python-docx not available - Word support limited")
     DOCX_AVAILABLE = False
 
 try:
-    import pytesseract
-    from PIL import Image
+    import pytesseract # type: ignore
+    from PIL import Image # type: ignore
     OCR_AVAILABLE = True
 except ImportError:
     logger.warning("OCR dependencies not available")
@@ -89,22 +106,39 @@ class EnhancedDocumentLoader:
         chunk_size: int = 1000,
         preserve_tables: bool = True,
         include_metadata: bool = True,
-        max_file_size_mb: int = 100
+        max_file_size_mb: int = 100,
+        convert_to_markdown: bool = True
     ):
-        """Initialize the enhanced document loader.
+        """Initialize the enhanced document loader with Markdown conversion.
         
         Args:
             chunk_size: Maximum size for text chunks
             preserve_tables: Whether to preserve table structure in tabular data
             include_metadata: Whether to include rich metadata
             max_file_size_mb: Maximum file size to process (in MB)
+            convert_to_markdown: Whether to automatically convert all documents to Markdown
         """
         self.chunk_size = chunk_size
         self.preserve_tables = preserve_tables
         self.include_metadata = include_metadata
         self.max_file_size_mb = max_file_size_mb
+        self.convert_to_markdown = convert_to_markdown
         
-        logger.info(f"Initialized EnhancedDocumentLoader with chunk_size={chunk_size}")
+        # Initialize Markdown converter if enabled
+        if self.convert_to_markdown:
+            try:
+                from .markdown_converter import MarkdownConverter
+                self.markdown_converter = MarkdownConverter()
+                logger.info("✅ Markdown converter enabled for automatic document conversion")
+            except ImportError as e:
+                logger.warning(f"Could not initialize MarkdownConverter: {e}. Disabling markdown conversion.")
+                self.convert_to_markdown = False
+                self.markdown_converter = None
+        else:
+            self.markdown_converter = None
+            logger.info("❌ Markdown conversion disabled")
+        
+        logger.info(f"Initialized EnhancedDocumentLoader with chunk_size={chunk_size}, markdown_conversion={convert_to_markdown}")
     
     def load_document(self, file_path: Union[str, Path]) -> Tuple[List[Document], FileMetadata]:
         """Load a document from file with comprehensive error handling.
@@ -195,7 +229,7 @@ class EnhancedDocumentLoader:
             )
     
     def _route_to_loader(self, file_path: Path, file_type: str) -> List[Document]:
-        """Route file to appropriate loader based on type."""
+        """Route file to appropriate loader based on type with automatic Markdown conversion."""
         loaders = {
             'text': self._load_text,
             'markdown': self._load_text,
@@ -210,8 +244,56 @@ class EnhancedDocumentLoader:
             'xml': self._load_xml
         }
         
+        # Load documents using appropriate loader
         loader = loaders.get(file_type, self._load_text)
-        return loader(file_path)
+        documents = loader(file_path)
+        
+        # AUTOMATICALLY CONVERT TO MARKDOWN for better LLM understanding
+        if self.convert_to_markdown and self.markdown_converter and documents:
+            logger.info(f"🔄 Converting {len(documents)} {file_type} documents to Markdown")
+            markdown_documents = []
+            
+            for i, doc in enumerate(documents):
+                try:
+                    # Prepare metadata for conversion
+                    conversion_metadata = {
+                        **doc.metadata,
+                        'file_type': file_type,
+                        'source': str(file_path),
+                        'original_format': file_type
+                    }
+                    
+                    # Convert to Markdown
+                    markdown_content = self.markdown_converter.convert_to_markdown(
+                        text=doc.page_content,
+                        metadata=conversion_metadata
+                    )
+                    
+                    # Create new document with Markdown content
+                    markdown_doc = Document(
+                        page_content=markdown_content,
+                        metadata={
+                            **conversion_metadata,
+                            'converted_to_markdown': True,
+                            'original_length': len(doc.page_content),
+                            'markdown_length': len(markdown_content),
+                            'conversion_method': 'enhanced_document_loader'
+                        }
+                    )
+                    
+                    markdown_documents.append(markdown_doc)
+                    
+                except Exception as e:
+                    logger.warning(f"Failed to convert document {i+1} to Markdown: {e}. Using original.")
+                    # Add conversion failure metadata
+                    doc.metadata['markdown_conversion_failed'] = True
+                    doc.metadata['conversion_error'] = str(e)
+                    markdown_documents.append(doc)
+            
+            logger.info(f"✅ Successfully converted to Markdown: {len(markdown_documents)} documents")
+            return markdown_documents
+        
+        return documents
     
     def _load_text(self, file_path: Path) -> List[Document]:
         """Load plain text files."""
@@ -250,19 +332,26 @@ class EnhancedDocumentLoader:
                     page = pdf_doc.load_page(page_num)
                     text = page.get_text()
                     
-                    # OCR fallback for image-based PDFs
+                    # OCR fallback for image-based PDFs with optimization
                     if not text.strip() and OCR_AVAILABLE:
                         logger.info(f"No text found on page {page_num + 1}, attempting OCR...")
-                        pix = page.get_pixmap()
-                        img_data = pix.tobytes("png")
                         
                         try:
                             from ..config.settings import settings
                             pytesseract.pytesseract.tesseract_cmd = settings.tesseract_path
                             
+                            # Optimize OCR performance with lower resolution and faster config
+                            pix = page.get_pixmap(matrix=fitz.Matrix(1.5, 1.5))  # 1.5x scale instead of full resolution
+                            img_data = pix.tobytes("png")
+                            
                             import io
                             image = Image.open(io.BytesIO(img_data))
-                            text = pytesseract.image_to_string(image)
+                            
+                            # Use fast OCR configuration
+                            text = pytesseract.image_to_string(
+                                image, 
+                                config='--oem 1 --psm 6 -c tessedit_do_invert=0'  # Fast single block mode
+                            )
                         except Exception as ocr_error:
                             logger.warning(f"OCR failed for page {page_num + 1}: {ocr_error}")
                             continue
@@ -613,7 +702,7 @@ class EnhancedDocumentLoader:
         try:
             # Try BeautifulSoup if available, otherwise basic text extraction
             try:
-                from bs4 import BeautifulSoup
+                from bs4 import BeautifulSoup # type: ignore
                 
                 with open(file_path, 'r', encoding='utf-8') as f:
                     content = f.read()
@@ -711,7 +800,7 @@ class EnhancedDocumentLoader:
         
         return documents
     
-    def _dataframe_to_structured_text(self, df: 'pd.DataFrame', name: str) -> str:
+    def _dataframe_to_structured_text(self, df: Any, name: str) -> str:
         """Convert DataFrame to structured text format."""
         lines = [f"Table: {name}"]
         lines.append(f"Rows: {len(df)}, Columns: {len(df.columns)}")

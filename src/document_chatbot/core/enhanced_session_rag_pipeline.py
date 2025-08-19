@@ -4,19 +4,24 @@ import time
 import uuid
 import hashlib
 from typing import List, Dict, Any, Optional, Union, Tuple
-from typing import TypeVar
-Document = TypeVar('Document')
+
+# Import Document class properly
+try:
+    from langchain.schema import Document # type: ignore
+except ImportError:
+    from langchain_core.documents import Document # type: ignore
 
 from .session_manager import SessionManager, RedisSessionManager
-from .document_processor import DocumentProcessor
+from .smart_milvus_manager import SmartMilvusManager
 from .openai_llm import OpenAIChat
-from .reranker import DocumentReranker
+from .reranker import DocumentReranker, HybridReranker
 from .hybrid_retriever import HybridRetriever
 from .prompt_templates import build_prompt, get_domain_info
 from .response_enhancer import enhance_response_with_metadata
 from .context_manager import ContextManager
 from .connection_manager import initialize_connections, connection_manager
-from ..utils.document_loader import DocumentLoader
+from .hybrid_prompting import HybridPromptingSystem, QuestionComplexity
+from ..utils.enhanced_document_loader import EnhancedDocumentLoader
 from ..utils.text_splitter import DocumentSplitter
 from ..config.settings import settings
 
@@ -40,7 +45,7 @@ class EnhancedSessionRAGPipeline:
         try:
             # Initialize core components
             self.session_manager = RedisSessionManager()
-            self.document_loader = DocumentLoader()
+            self.document_loader = EnhancedDocumentLoader()
             self.text_splitter = DocumentSplitter()
             
             # Initialize LLM
@@ -50,21 +55,33 @@ class EnhancedSessionRAGPipeline:
             )
             logger.info(f"Initialized OpenAI chat with model: {llm_model}")
             
-            # Initialize reranker if enabled
+            # Initialize reranker if enabled (configurable model)
             self.reranker = None
             if enable_reranking:
                 try:
-                    self.reranker = DocumentReranker()
-                    logger.info("Successfully initialized reranker")
+                    self.reranker = HybridReranker(
+                        cross_encoder_model=settings.reranker_model,
+                        enabled=True
+                    )
+                    logger.info("Successfully initialized BAAI reranker")
                 except Exception as e:
-                    logger.warning(f"Failed to initialize reranker: {e}")
+                    logger.warning(f"Failed to initialize BAAI reranker: {e}")
             
-            # Initialize document processor
-            self.document_processor = DocumentProcessor()
+            # Initialize smart Milvus manager
+            self.milvus_manager = SmartMilvusManager(
+                embedding_model_name="all-MiniLM-L6-v2",
+                max_collections=10  # Keep max 10 active collections
+            )
             
             # Initialize context manager
             self.context_manager = ContextManager()
             logger.info("✅ Enhanced context manager initialized")
+            
+            # Initialize hybrid prompting system
+            self.hybrid_prompting = HybridPromptingSystem(domain=default_domain)
+            logger.info("✅ Hybrid prompting system initialized")
+            
+            # Note: Markdown conversion is now handled by EnhancedDocumentLoader
             
             # Configuration
             self.enable_hybrid_retrieval = enable_hybrid_retrieval
@@ -198,7 +215,7 @@ class EnhancedSessionRAGPipeline:
         documents: List[Document],
         rebuild_hybrid_retriever: bool = True
     ) -> Dict[str, Any]:
-        """Add documents to a session/tab with hybrid retriever integration.
+        """Add documents to a session/tab with Markdown conversion and hybrid retriever integration.
         
         Args:
             session_id: Session identifier
@@ -212,24 +229,30 @@ class EnhancedSessionRAGPipeline:
         try:
             start_time = time.time()
             
-            # Process documents with text splitting
-            logger.info(f"Processing {len(documents)} documents with text splitting")
+            # STEP 1: Documents are already converted to Markdown by EnhancedDocumentLoader
+            logger.info(f"Processing {len(documents)} documents (already in Markdown format)")
+            
+            # STEP 2: Process documents with text splitting
             processed_docs = self.text_splitter.split_documents(documents)
             
-            # Generate embeddings for the documents
+            # STEP 3: Generate embeddings for the processed documents using batch processing
             embeddings = []
-            for doc in processed_docs:
-                embedding = self.document_processor.embed_text(doc.page_content)
-                embeddings.append(embedding)
+            # Generate embeddings using the smart Milvus manager
+            logger.info(f"🔄 Generating embeddings for {len(processed_docs)} documents")
+            texts = [doc.page_content for doc in processed_docs]
+            embeddings = self.milvus_manager.embedding_model.encode(texts, show_progress_bar=True)
+            embeddings = [emb.tolist() for emb in embeddings]  # Convert to list format
+            logger.info(f"✅ Generated {len(embeddings)} embeddings using batch processing")
             
-            # Add embedding data to document metadata
+            # STEP 3: Add embedding data to document metadata
             for doc, embedding in zip(processed_docs, embeddings):
                 doc.metadata['embedding'] = embedding
                 doc.metadata['session_id'] = session_id
                 doc.metadata['tab_id'] = tab_id
                 doc.metadata['processed_at'] = time.time()
+                # Note: converted_to_markdown already set by EnhancedDocumentLoader
             
-            # Store documents in Redis
+            # STEP 4: Store documents in Redis
             success = self.session_manager.store_documents(session_id, tab_id, processed_docs)
             
             processing_time = time.time() - start_time
@@ -239,21 +262,22 @@ class EnhancedSessionRAGPipeline:
                 'original_documents': len(documents),
                 'processed_chunks': len(processed_docs),
                 'processing_time': round(processing_time, 2),
-                'chunking_method': 'text_splitting'
+                'processing_method': 'loader_markdown_conversion + text_splitting'
             }
             
-            # Build hybrid retriever if enabled
+            # Build hybrid retriever if enabled (non-critical for success)
             if self.enable_hybrid_retrieval and rebuild_hybrid_retriever and success:
                 try:
                     self._build_hybrid_retriever(session_id, tab_id)
                     result['hybrid_retriever'] = 'built'
                     logger.info(f"Built hybrid retriever for {session_id}:{tab_id}")
                 except Exception as e:
-                    logger.error(f"Failed to build hybrid retriever: {e}")
-                    result['hybrid_retriever'] = f'error: {e}'
+                    logger.warning(f"Hybrid retriever build failed (non-critical): {e}")
+                    result['hybrid_retriever'] = 'failed_but_documents_stored'
+                    # Don't change success to False - documents are still stored and usable
             
             if success:
-                logger.info(f"Successfully processed {len(documents)} documents into {len(processed_docs)} chunks for {session_id}:{tab_id}")
+                logger.info(f"Successfully processed {len(documents)} documents → {len(processed_docs)} chunks for {session_id}:{tab_id}")
             else:
                 logger.error(f"Failed to store documents for {session_id}:{tab_id}")
             
@@ -269,37 +293,107 @@ class EnhancedSessionRAGPipeline:
             }
     
     def _build_hybrid_retriever(self, session_id: str, tab_id: str):
-        """Build hybrid retriever for a session/tab."""
+        """Build separate Milvus (cosine) + BM25 retrieval system."""
         # Get documents from session manager
-        documents = self.session_manager.get_documents(session_id, tab_id)
+        documents = self.session_manager.get_documents(session_id, tab_id, use_cache=False)
         
         if not documents:
             logger.warning(f"No documents found for {session_id}:{tab_id}")
             return
         
-        # Create dense retriever function using document processor
-        def dense_retriever_func(query: str, k: int) -> List[Document]:
-            # Use the document processor's search function
-            return self.document_processor.search_similar(
-                query=query,
-                k=k,
-                collection_name=f"session_{session_id}_{tab_id}"
-            )
-        
-        # Initialize hybrid retriever
-        hybrid_retriever = HybridRetriever(
+        # Store documents in session-specific Milvus collection
+        success = self.milvus_manager.store_documents(
             documents=documents,
-            dense_retriever_func=dense_retriever_func,
-            sparse_methods=['bm25', 'tfidf'],
-            alpha=0.7,  # Favor dense retrieval slightly
-            enable_query_analysis=True
+            session_id=session_id,
+            tab_id=tab_id
         )
         
-        # Cache the retriever
-        retriever_key = f"{session_id}:{tab_id}"
-        self.hybrid_retrievers[retriever_key] = hybrid_retriever
+        if success:
+            logger.info(f"✅ Stored {len(documents)} documents in session collection")
+        else:
+            logger.error(f"❌ Failed to store documents in session collection")
         
-        logger.info(f"Built hybrid retriever with {len(documents)} documents for {retriever_key}")
+        # Build BM25 index for sparse retrieval
+        bm25_retriever = self._build_bm25_index(documents, session_id, tab_id)
+        
+        # Create retrieval system with BM25 index
+        retrieval_system = {
+            'bm25_retriever': bm25_retriever,
+            'document_count': len(documents)
+        }
+        
+        # Cache the retrieval system
+        retriever_key = f"{session_id}:{tab_id}"
+        self.hybrid_retrievers[retriever_key] = retrieval_system
+        
+        logger.info(f"Built Milvus + BM25 retrieval system with {len(documents)} documents for {retriever_key}")
+    
+
+    
+    def _build_bm25_index(self, documents: List[Document], session_id: str, tab_id: str):
+        """Build BM25 index for sparse keyword search with enhanced tokenization."""
+        try:
+            from rank_bm25 import BM25Okapi # type: ignore
+            import re
+            
+            # Configurable tokenization
+            def enhanced_tokenize(text: str) -> List[str]:
+                """Smart tokenization that lets LLM handle context understanding."""
+                # Convert to lowercase 
+                text = text.lower()
+                
+                # Extract alphanumeric tokens (including numbers)
+                tokens = re.findall(r'\b\w+\b', text)
+                
+                # Add stemmed forms for better matching (configurable stemming)
+                enhanced_tokens = []
+                for token in tokens:
+                    enhanced_tokens.append(token)
+                    # Basic stemming - can be made configurable via settings
+                    if len(token) > 4:
+                        if token.endswith('ing'):
+                            enhanced_tokens.append(token[:-3])
+                        elif token.endswith('ed'):
+                            enhanced_tokens.append(token[:-2])
+                        elif token.endswith('s') and not token.endswith('ss'):
+                            enhanced_tokens.append(token[:-1])
+                
+                return enhanced_tokens
+            
+            # Tokenize documents with enhanced method
+            tokenized_docs = []
+            all_tokens = set()
+            
+            for doc in documents:
+                tokens = enhanced_tokenize(doc.page_content)
+                tokenized_docs.append(tokens)
+                all_tokens.update(tokens)
+            
+            # Handle edge case where no valid tokens found
+            if not tokenized_docs or all(len(doc_tokens) == 0 for doc_tokens in tokenized_docs):
+                logger.warning("No valid tokens found in documents, using fallback tokenization")
+                tokenized_docs = [["document", "content"] for _ in documents]
+            
+            # Create BM25 index
+            bm25 = BM25Okapi(tokenized_docs)
+            
+            # Store documents reference for retrieval
+            bm25_data = {
+                'index': bm25,
+                'documents': documents,
+                'tokenized_docs': tokenized_docs,
+                'vocabulary': list(all_tokens)
+            }
+            
+            logger.info(f"Built BM25 index with {len(documents)} documents, {len(all_tokens)} unique tokens for {session_id}:{tab_id}")
+            return bm25_data
+            
+        except ImportError:
+            logger.warning("rank-bm25 not available, skipping BM25 indexing")
+            return None
+        except Exception as e:
+            logger.error(f"Error building BM25 index: {e}")
+            return None
     
     def _retrieve_documents(
         self, 
@@ -309,7 +403,7 @@ class EnhancedSessionRAGPipeline:
         top_k: int, 
         rerank_top_k: int
     ) -> List[Document]:
-        """Retrieve documents using hybrid retrieval if available."""
+        """Retrieve documents using separate Milvus + BM25 indexes."""
         retriever_key = f"{session_id}:{tab_id}"
         
         # Debug session/tab existence
@@ -322,7 +416,7 @@ class EnhancedSessionRAGPipeline:
         
         # Check if session exists and has documents
         try:
-            session_docs = self.session_manager.get_documents(session_id, tab_id)
+            session_docs = self.session_manager.get_documents(session_id, tab_id, use_cache=False)
             logger.info(f"📚 Found {len(session_docs) if session_docs else 0} documents in session storage")
         except Exception as e:
             logger.error(f"❌ Error checking session documents: {e}")
@@ -333,89 +427,181 @@ class EnhancedSessionRAGPipeline:
             logger.warning(f"⚠️ No documents found in session storage for {session_id}:{tab_id}")
             return []
         
-        # Use direct session document search since Milvus is not available
-        logger.info(f"📝 Using direct session document search")
+        # Check if we have the retrieval system built
+        if retriever_key not in self.hybrid_retrievers:
+            logger.warning(f"No retrieval system found for {retriever_key}, rebuilding...")
+            self._build_hybrid_retriever(session_id, tab_id)
+            
+        retrieval_system = self.hybrid_retrievers.get(retriever_key)
+        if not retrieval_system:
+            logger.error(f"Failed to build retrieval system for {retriever_key}")
+            return session_docs[:top_k]  # Fallback
+        
+        # Retrieve from both Milvus (cosine) and BM25 (sparse)
+        milvus_docs = self._retrieve_from_milvus(
+            session_id,
+            tab_id,
+            expanded_query, 
+            top_k
+        )
+        
+        bm25_docs = self._retrieve_from_bm25(
+            retrieval_system['bm25_retriever'], 
+            expanded_query, 
+            top_k
+        )
+        
+        # Combine and deduplicate results
+        combined_docs = self._combine_retrieval_results(milvus_docs, bm25_docs, top_k)
+        
+        logger.info(f"📄 Retrieved {len(combined_docs)} documents from Milvus + BM25")
+        return combined_docs
+
+    def _expand_query_for_references(self, query: str) -> str:
+        """Expand queries with generic semantic terms for better retrieval."""
+        query_lower = query.lower().strip()
+        
+        # Generic patterns for ordinal/numerical references
+        import re
+        
+        # Handle numbered items generically
+        if re.search(r'\b(first|second|third|fourth|fifth|1st|2nd|3rd|4th|5th)\b', query_lower):
+            return f"{query} ordinal sequence numbered list items"
+        
+        # Handle step/tier/level references generically  
+        if re.search(r'\b(step|tier|level|stage|phase)\s*\d*\b', query_lower):
+            return f"{query} sequential process hierarchy levels stages"
+        
+        # Handle list/enumeration references
+        if re.search(r'\b(list|items|points|elements|components)\b', query_lower):
+            return f"{query} enumerated list items bullet points"
+        
+        # Handle process/procedure references
+        if re.search(r'\b(process|procedure|method|approach|workflow)\b', query_lower):
+            return f"{query} methodology step-by-step process workflow"
+        
+        return query
+    
+    def _retrieve_from_milvus(self, session_id: str, tab_id: str, query: str, top_k: int) -> List[Document]:
+        """Retrieve documents from Milvus using cosine similarity."""
         try:
-            # Get query embedding for expanded query
-            query_embedding = self.document_processor.embed_text(expanded_query)
+            results = self.milvus_manager.search_documents(
+                query_text=query,
+                session_id=session_id,
+                tab_id=tab_id,
+                top_k=top_k
+            )
             
-            # Calculate similarity with session documents
-            scored_docs = []
-            for doc in session_docs:
-                if 'embedding' in doc.metadata:
-                    doc_embedding = doc.metadata['embedding']
-                    # Simple cosine similarity
-                    import numpy as np
-                    query_norm = np.linalg.norm(query_embedding)
-                    doc_norm = np.linalg.norm(doc_embedding)
-                    if query_norm > 0 and doc_norm > 0:
-                        similarity = np.dot(query_embedding, doc_embedding) / (query_norm * doc_norm)
-                        scored_docs.append((doc, similarity))
+            logger.info(f"Milvus retrieved {len(results)} documents from session collection")
+            return results
             
-            # Sort by similarity and return top results
+        except Exception as e:
+            logger.error(f"Error retrieving from Milvus: {e}")
+            return []
+    
+    def _retrieve_from_bm25(self, bm25_data, query: str, top_k: int) -> List[Document]:
+        """Retrieve documents from BM25 index using enhanced keyword matching."""
+        try:
+            if not bm25_data or 'index' not in bm25_data:
+                logger.warning("BM25 data not available")
+                return []
+            
+            import re
+            
+            # Query tokenization (matches document indexing)
+            def enhanced_tokenize_query(text: str) -> List[str]:
+                """Tokenize queries using same method as document indexing."""
+                text = text.lower()
+                
+                # NOTE: No hardcoded spell corrections - let LLM handle context understanding
+                tokens = re.findall(r'\b\w+\b', text)
+                
+                # Add stemmed forms for better matching
+                enhanced_tokens = []
+                for token in tokens:
+                    enhanced_tokens.append(token)
+                    if len(token) > 4:
+                        if token.endswith('ing'):
+                            enhanced_tokens.append(token[:-3])
+                        elif token.endswith('ed'):
+                            enhanced_tokens.append(token[:-2])
+                        elif token.endswith('s') and not token.endswith('ss'):
+                            enhanced_tokens.append(token[:-1])
+                
+                return enhanced_tokens
+            
+            # Tokenize query using enhanced method
+            query_tokens = enhanced_tokenize_query(query)
+            logger.info(f"BM25 query tokens: {query_tokens}")
+            
+            if not query_tokens:
+                logger.warning("No valid tokens found in query")
+                return []
+            
+            # Get BM25 scores
+            bm25_scores = bm25_data['index'].get_scores(query_tokens)
+            logger.info(f"BM25 scores: {bm25_scores[:10]}")  # Show first 10 scores
+            
+            # Get top documents
+            documents = bm25_data['documents']
+            scored_docs = list(zip(documents, bm25_scores))
             scored_docs.sort(key=lambda x: x[1], reverse=True)
-            result_docs = [doc for doc, score in scored_docs[:rerank_top_k]]
             
-            logger.info(f"📄 Direct search found {len(result_docs)} documents")
+            # BM25 scores can be negative, so use a more permissive threshold
+            # Take top documents even if scores are low/negative
+            threshold = -1.0  # More permissive threshold
+            candidate_docs = [doc for doc, score in scored_docs if score > threshold]
+            
+            # If no docs meet threshold, take top few regardless of score
+            if not candidate_docs:
+                logger.warning("No documents met BM25 threshold, taking top documents")
+                candidate_docs = [doc for doc, score in scored_docs[:top_k]]
+            
+            result_docs = candidate_docs[:top_k]
+            
+            # Add BM25 scores to metadata
+            for i, (doc, score) in enumerate(scored_docs[:len(result_docs)]):
+                if hasattr(result_docs[i], 'metadata'):
+                    result_docs[i].metadata['bm25_score'] = float(score)
+            
+            logger.info(f"BM25 retrieved {len(result_docs)} documents (threshold: {threshold})")
             return result_docs
             
         except Exception as e:
-            logger.error(f"❌ Direct session search failed: {e}")
-        
-        logger.warning(f"⚠️ No documents retrieved for {session_id}:{tab_id}")
-        return []
-
-    def _expand_query_for_references(self, query: str) -> str:
-        """Expand queries with specific references to improve retrieval."""
-        query_lower = query.lower().strip()
-        
-        # Handle tier references
-        tier_patterns = {
-            'tier 1': 'tier 1 tier one first tier whole school prevention',
-            'tier 2': 'tier 2 tier two second tier individualized support targeted',
-            'tier 3': 'tier 3 tier three third tier early intervention focused',
-            'tier 4': 'tier 4 tier four fourth tier intensive support severe',
-            'first tier': 'tier 1 tier one first tier whole school prevention',
-            'second tier': 'tier 2 tier two second tier individualized support targeted',
-            'third tier': 'tier 3 tier three third tier early intervention focused',
-            'fourth tier': 'tier 4 tier four fourth tier intensive support severe',
-        }
-        
-        # Handle numbered references
-        number_patterns = {
-            'first one': 'tier 1 tier one first tier whole school prevention',
-            'second one': 'tier 2 tier two second tier individualized support targeted',
-            'third one': 'tier 3 tier three third tier early intervention focused',
-            'fourth one': 'tier 4 tier four fourth tier intensive support severe',
-            'the first': 'tier 1 tier one first tier whole school prevention',
-            'the second': 'tier 2 tier two second tier individualized support targeted',
-            'the third': 'tier 3 tier three third tier early intervention focused',
-            'the fourth': 'tier 4 tier four fourth tier intensive support severe',
-        }
-        
-        # Handle step references  
-        step_patterns = {
-            'step 1': 'step 1 step one first step',
-            'step 2': 'step 2 step two second step',
-            'step 3': 'step 3 step three third step',
-            'step 4': 'step 4 step four fourth step',
-        }
-        
-        # Check for patterns and expand
-        for pattern, expansion in {**tier_patterns, **number_patterns, **step_patterns}.items():
-            if pattern in query_lower:
-                return f"{query} {expansion}"
-        
-        # For very short queries, add context
-        if len(query_lower.split()) <= 3:
-            if 'tier' in query_lower:
-                return f"{query} tiers levels support intervention attendance"
-            elif 'step' in query_lower:
-                return f"{query} steps process procedure"
-            elif 'aip' in query_lower:
-                return f"{query} absence intervention plan attendance support"
-        
-        return query
+            logger.error(f"Error retrieving from BM25: {e}")
+            return []
+    
+    def _combine_retrieval_results(self, milvus_docs: List[Document], bm25_docs: List[Document], top_k: int) -> List[Document]:
+        """Combine and deduplicate results from Milvus and BM25."""
+        try:
+            # Use a set to track unique documents by content hash
+            seen_hashes = set()
+            combined_docs = []
+            
+            # Combine with preference for Milvus (cosine similarity) results
+            for doc in milvus_docs:
+                doc_hash = hash(doc.page_content)
+                if doc_hash not in seen_hashes:
+                    seen_hashes.add(doc_hash)
+                    combined_docs.append(doc)
+            
+            # Add BM25 results that weren't already found
+            for doc in bm25_docs:
+                doc_hash = hash(doc.page_content)
+                if doc_hash not in seen_hashes:
+                    seen_hashes.add(doc_hash)
+                    combined_docs.append(doc)
+            
+            # Limit to top_k results
+            result_docs = combined_docs[:top_k]
+            
+            logger.info(f"Combined {len(milvus_docs)} Milvus + {len(bm25_docs)} BM25 → {len(result_docs)} unique documents")
+            return result_docs
+            
+        except Exception as e:
+            logger.error(f"Error combining retrieval results: {e}")
+            # Fallback to just Milvus results
+            return milvus_docs[:top_k] if milvus_docs else bm25_docs[:top_k]
     
     def _get_conversation_history(self, session_id: str, tab_id: str) -> str:
         """Get formatted conversation history."""
@@ -515,14 +701,14 @@ class EnhancedSessionRAGPipeline:
                 return False, None
                 
             # Get embeddings
-            query_embedding = self.document_processor.embed_text(query)
+            query_embedding = self.milvus_manager.embedding_model.encode([query])[0]
             recent_embeddings = [
-                self.document_processor.embed_text(q)
+                self.milvus_manager.embedding_model.encode([q])[0]
                 for q in recent_queries
             ]
             
             # Calculate similarities
-            import numpy as np
+            import numpy as np # type: ignore
             similarities = []
             for emb in recent_embeddings:
                 query_norm = np.linalg.norm(query_embedding)
@@ -620,7 +806,7 @@ class EnhancedSessionRAGPipeline:
         query: str, 
         documents: List[Document]
     ) -> Dict[str, Any]:
-        """Build enhanced context for the query."""
+        """Build enhanced context using hybrid prompting system."""
         # Get conversation history
         messages = self.session_manager.get_chat_history(session_id, tab_id)
         
@@ -636,40 +822,21 @@ class EnhancedSessionRAGPipeline:
         # Build document context
         context = "\n\n".join(doc.page_content for doc in documents)
         
-        # Check if this is a follow-up question
-        if messages and len(messages) > 0:
-            last_assistant_msg = next(
-                (msg for msg in reversed(messages) if msg.role == "assistant"),
-                None
-            )
-            if last_assistant_msg:
-                # Use follow-up template
-                from .prompt_templates import get_prompt_template
-                system_prompt = get_prompt_template(
-                    template_type="followup",
-                    context=context,
+        # Use hybrid prompting system to generate appropriate prompt
+        system_prompt, complexity = self.hybrid_prompting.generate_prompt(
                     query=query,
-                    previous_answer=last_assistant_msg.content
-                )
-                return {
-                    'system_prompt': system_prompt,
-                    'context': context,
-                    'history': chat_history
-                }
-        
-        # Use default template
-        from .prompt_templates import get_prompt_template
-        system_prompt = get_prompt_template(
-            template_type="default",
             context=context,
-            query=query,
-            chat_history=chat_history
-        )
+            chat_history=chat_history,
+            domain_context=self.default_domain
+        ), self.hybrid_prompting.detect_question_complexity(query)
+        
+        logger.info(f"Generated {complexity.value} prompt for query: '{query[:50]}...'")
         
         return {
             'system_prompt': system_prompt,
             'context': context,
-            'history': chat_history
+            'history': chat_history,
+            'complexity': complexity
         }
         
     def _handle_duplicate_question(self, duplicate_info: Dict[str, Any], response: str) -> str:
@@ -705,7 +872,7 @@ class EnhancedSessionRAGPipeline:
             
             # If we found tiers, provide a structured format
             if formatted_tiers:
-                intro = "The AIP includes four tiers:\n\n"
+                intro = "The document includes the following levels:\n\n"
                 tier_list = "\n".join(formatted_tiers)
                 return f"{intro}{tier_list}\n\nEach tier uses specific strategies tailored to the level of absenteeism."
         
@@ -894,7 +1061,7 @@ class EnhancedSessionRAGPipeline:
                 logger.info(f"Detected duplicate question for {session_id}:{tab_id}")
                 response = (
                     "I notice this is similar to your previous question. Here's a variation of the answer:\n\n"
-                    f"{self._format_structured_content(previous_answer)}"
+                    f"{previous_answer}"
                 )
                 self.session_manager.add_chat_message(
                     session_id=session_id,
@@ -963,8 +1130,14 @@ class EnhancedSessionRAGPipeline:
                 system_prompt=context['system_prompt']
             )
             
-            # Format response
-            formatted_response = self._format_structured_content(raw_response)
+            # Enhanced formatting based on complexity (single formatting pass)
+            complexity = context.get('complexity', QuestionComplexity.SIMPLE)
+            formatted_response = self.hybrid_prompting.enhance_response_formatting(
+                raw_response, 
+                complexity
+            )
+            
+            # Note: Removed double formatting to prevent over-processing
             
             # Save conversation
             self.session_manager.add_chat_message(

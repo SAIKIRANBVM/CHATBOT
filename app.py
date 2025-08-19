@@ -10,7 +10,7 @@ from langchain.schema import Document
 
 # Updated imports for enhanced system
 from src.document_chatbot.core.enhanced_session_rag_pipeline import EnhancedSessionRAGPipeline, create_enhanced_pipeline
-from src.document_chatbot.utils.document_loader import DocumentLoader
+from src.document_chatbot.utils.enhanced_document_loader import EnhancedDocumentLoader
 from src.document_chatbot.utils.text_splitter import DocumentSplitter
 from src.document_chatbot.core.tracing import tracing
 from src.document_chatbot.core.connection_manager import connection_manager
@@ -85,10 +85,10 @@ if 'messages' not in st.session_state:
     st.session_state.messages = []
     
     if 'documents_loaded' not in st.session_state:
-    st.session_state.documents_loaded = False
+        st.session_state.documents_loaded = False
     
     if 'rag_pipeline' not in st.session_state:
-    st.session_state.rag_pipeline = None
+        st.session_state.rag_pipeline = None
 
     if 'connection_status' not in st.session_state:
         st.session_state.connection_status = {}
@@ -176,7 +176,7 @@ def initialize_enhanced_pipeline():
 def process_documents(uploaded_files):
     """Process uploaded documents with enhanced error handling."""
     try:
-        loader = DocumentLoader()
+        loader = EnhancedDocumentLoader()
         splitter = DocumentSplitter()
         
         all_docs = []
@@ -197,7 +197,7 @@ def process_documents(uploaded_files):
                 
                 # Load and split document
                 logger.info(f"Processing: {uploaded_file.name}")
-                docs = loader.load_document(temp_file_path)
+                docs, file_metadata = loader.load_document(temp_file_path)
                 
                 if docs:
                     split_docs = splitter.split_documents(docs)
@@ -437,7 +437,7 @@ with st.sidebar:
     
     with col1:
         if st.button("🗑️ Clear Chat"):
-        st.session_state.messages = []
+            st.session_state.messages = []
             st.rerun()
     
     with col2:
@@ -567,7 +567,7 @@ if prompt := st.chat_input("Ask a question about your documents..."):
                                     content += "..."
                                 st.write(f"*Content:* {content}")
                                 
-                                    st.divider()
+                                st.divider()
                 
             except Exception as e:
                 error_msg = f"I encountered an error while processing your question: {str(e)}"

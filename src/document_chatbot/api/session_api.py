@@ -3,6 +3,7 @@ import uuid
 import time
 from typing import List, Dict, Any, Optional
 from datetime import datetime
+from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, UploadFile, File, BackgroundTasks
 from fastapi.middleware.cors import CORSMiddleware
@@ -10,7 +11,7 @@ from pydantic import BaseModel, Field
 import logging
 
 from ..core.session_rag_pipeline import SessionRAGPipeline
-from ..utils.document_loader import DocumentLoader
+from ..utils.enhanced_document_loader import EnhancedDocumentLoader
 from ..config.settings import settings
 
 # Configure logging
@@ -200,7 +201,7 @@ async def upload_documents(
             raise HTTPException(status_code=400, detail="No files provided")
         
         # Load documents
-        loader = DocumentLoader()
+        loader = EnhancedDocumentLoader()
         all_documents = []
         
         for file in files:
@@ -224,7 +225,7 @@ async def upload_documents(
                 temp_file_path = temp_file.name
             
             try:
-                docs = loader.load_document(temp_file_path)
+                docs, file_metadata = loader.load_document(temp_file_path)
                 # Add file metadata
                 for doc in docs:
                     doc.metadata['filename'] = file.filename

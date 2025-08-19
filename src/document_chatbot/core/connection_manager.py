@@ -304,24 +304,69 @@ def initialize_connections():
         from pymilvus import connections, utility
         
         def connect_milvus():
-            connections.connect("default", host=settings.milvus_host, port=settings.milvus_port)
-            return True
+            # Try localhost first if not already specified
+            hosts_to_try = []
+            if settings.milvus_host == "localhost":
+                hosts_to_try = [("localhost", "19530")]
+            else:
+                hosts_to_try = [
+                    (settings.milvus_host, settings.milvus_port),
+                    ("localhost", "19530")  # Fallback
+                ]
+            
+            for host, port in hosts_to_try:
+                try:
+                    connections.connect("default", host=host, port=port)
+                    if host != settings.milvus_host or port != settings.milvus_port:
+                        logger.info(f"Connected to Milvus at {host}:{port} (fallback)")
+                    else:
+                        logger.info(f"Connected to Milvus at {host}:{port}")
+                    return True
+                except Exception as e:
+                    if host == hosts_to_try[-1][0]:  # Last attempt
+                        logger.error(f"Failed to connect to Milvus at {host}:{port}: {e}")
+                        raise e
+                    else:
+                        logger.warning(f"Failed to connect to Milvus at {host}:{port}: {e}")
+                        if len(hosts_to_try) > 1:
+                            logger.info(f"Trying fallback to localhost:19530...")
+            
+            return False
             
         # Test connection
-        connect_milvus()
+        milvus_connected = False
+        try:
+            connect_milvus()
+            milvus_connected = True
+        except Exception as conn_e:
+            logger.error(f"Failed to connect to Milvus: {conn_e}")
         
-        # Register with proper health check and reconnect
+        # Register service regardless of connection status
         connection_manager.register_service(
             "milvus",
-            True,  # Connection indicator
+            milvus_connected,  # Connection status indicator
             create_milvus_health_check(connections),
             create_milvus_reconnect(settings.milvus_host, settings.milvus_port)
         )
         
-        logger.info("Milvus connection registered")
+        if milvus_connected:
+            logger.info("Milvus connection registered and connected")
+        else:
+            logger.warning("Milvus service registered but not connected (will retry)")
         
     except Exception as e:
-        logger.error(f"Failed to initialize Milvus: {e}")
+        logger.error(f"Failed to initialize Milvus service registration: {e}")
+        # Still try to register with null connection
+        try:
+            connection_manager.register_service(
+                "milvus",
+                False,  # Not connected
+                lambda: False,  # Always return unhealthy
+                create_milvus_reconnect(settings.milvus_host, settings.milvus_port)
+            )
+            logger.warning("Milvus service registered as disconnected")
+        except Exception as reg_e:
+            logger.error(f"Failed to register Milvus service: {reg_e}")
     
     try:
         # Initialize Redis

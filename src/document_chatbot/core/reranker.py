@@ -149,23 +149,20 @@ class DocumentReranker:
 
 
 class HybridReranker:
-    """Combines multiple reranking strategies."""
+    """BAAI-based reranker for better relevance scoring."""
     
     def __init__(
         self,
-        cross_encoder_model: str = "cross-encoder/ms-marco-MiniLM-L-6-v2",
-        diversity_weight: float = 0.1,
+        cross_encoder_model: str = "BAAI/bge-reranker-v2-m3",
         enabled: bool = True
     ):
-        """Initialize hybrid reranker.
+        """Initialize BAAI reranker.
         
         Args:
-            cross_encoder_model: Cross-encoder model for relevance scoring
-            diversity_weight: Weight for diversity in final ranking
+            cross_encoder_model: BAAI reranker model for relevance scoring
             enabled: Whether reranking is enabled
         """
         self.reranker = DocumentReranker(cross_encoder_model, enabled=enabled)
-        self.diversity_weight = diversity_weight
         self.enabled = enabled
     
     def rerank(
@@ -174,7 +171,7 @@ class HybridReranker:
         documents: List[Document], 
         top_k: Optional[int] = None
     ) -> List[Document]:
-        """Hybrid reranking combining relevance and diversity.
+        """BAAI-based reranking for better relevance scoring.
         
         Args:
             query: The search query
@@ -187,59 +184,7 @@ class HybridReranker:
         if not self.enabled or not documents:
             return documents
         
-        # First, rerank by relevance
-        relevance_ranked = self.reranker.rerank(query, documents, top_k=None)
+        # Use BAAI reranker for pure relevance-based ranking
+        relevance_ranked = self.reranker.rerank(query, documents, top_k=top_k)
         
-        if len(relevance_ranked) <= 3:
-            return relevance_ranked[:top_k] if top_k else relevance_ranked
-        
-        # Then apply diversity-aware selection
-        diverse_docs = self._diversify_selection(relevance_ranked, top_k or len(relevance_ranked))
-        
-        return diverse_docs
-    
-    def _diversify_selection(self, documents: List[Document], top_k: int) -> List[Document]:
-        """Select diverse documents from ranked list."""
-        if len(documents) <= top_k:
-            return documents
-        
-        selected = [documents[0]]  # Always include the most relevant
-        
-        for candidate in documents[1:]:
-            if len(selected) >= top_k:
-                break
-            
-            # Check diversity with already selected documents
-            is_diverse = self._is_diverse(candidate, selected)
-            
-            if is_diverse or len(selected) < top_k // 2:
-                selected.append(candidate)
-        
-        # Fill remaining slots with highest scored documents
-        while len(selected) < top_k and len(selected) < len(documents):
-            for doc in documents:
-                if doc not in selected and len(selected) < top_k:
-                    selected.append(doc)
-                    break
-            else:
-                break
-        
-        return selected
-    
-    def _is_diverse(self, candidate: Document, selected: List[Document]) -> bool:
-        """Check if candidate document is sufficiently diverse."""
-        candidate_text = candidate.page_content.lower()
-        
-        for selected_doc in selected:
-            selected_text = selected_doc.page_content.lower()
-            
-            # Simple diversity check based on text similarity
-            common_words = set(candidate_text.split()) & set(selected_text.split())
-            total_words = set(candidate_text.split()) | set(selected_text.split())
-            
-            if total_words:
-                similarity = len(common_words) / len(total_words)
-                if similarity > 0.7:  # Too similar
-                    return False
-        
-        return True 
+        return relevance_ranked 

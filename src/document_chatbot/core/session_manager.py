@@ -7,9 +7,13 @@ from dataclasses import dataclass, asdict
 from datetime import datetime, timedelta
 import logging
 
-from typing import TypeVar
 import redis
-Document = TypeVar('Document')
+
+# Import Document class properly
+try:
+    from langchain.schema import Document
+except ImportError:
+    from langchain_core.documents import Document
 
 from ..config.settings import settings
 
@@ -102,7 +106,8 @@ class RedisSessionManager(SessionManager):
         logger.info("Initialized Redis session manager")
     
     def _init_redis(self) -> redis.Redis:
-        """Initialize Redis connection with error handling."""
+        """Initialize Redis connection with error handling and fallback logic."""
+        # Try with configured settings first
         try:
             redis_client = redis.Redis(
                 host=settings.redis_host,
@@ -122,8 +127,35 @@ class RedisSessionManager(SessionManager):
             return redis_client
             
         except redis.ConnectionError as e:
-            logger.error(f"Failed to connect to Redis: {e}")
+            logger.warning(f"Failed to connect to Redis at {settings.redis_host}:{settings.redis_port}: {e}")
+            
+            # Try fallback to localhost:6380 if not already trying that
+            if settings.redis_host != "localhost" or settings.redis_port != 6380:
+                logger.info("Trying fallback to localhost:6380...")
+                try:
+                    redis_client = redis.Redis(
+                        host="localhost",
+                        port=6380,
+                        db=settings.redis_db,
+                        password=settings.redis_password if settings.redis_password else None,
+                        decode_responses=True,
+                        socket_timeout=5,
+                        socket_connect_timeout=5,
+                        retry_on_timeout=True,
+                        health_check_interval=30
+                    )
+                    
+                    # Test connection
+                    redis_client.ping()
+                    logger.info("Connected to Redis at localhost:6380 (fallback)")
+                    return redis_client
+                    
+                except redis.ConnectionError as fallback_error:
+                    logger.error(f"Fallback connection also failed: {fallback_error}")
+            
+            logger.error(f"All Redis connection attempts failed. Original error: {e}")
             raise
+            
         except Exception as e:
             logger.error(f"Redis initialization error: {e}")
             raise
@@ -491,17 +523,30 @@ class RedisSessionManager(SessionManager):
         try:
             docs_key = self.DOCS_KEY.format(session_id=session_id, tab_id=tab_id)
             
-            # Serialize documents
-            doc_data = []
+            # Get existing documents first
+            existing_doc_data = []
+            existing_documents_json = self.redis_client.get(docs_key)
+            if existing_documents_json:
+                try:
+                    existing_doc_data = json.loads(existing_documents_json)
+                except json.JSONDecodeError:
+                    logger.warning(f"Failed to parse existing documents for {session_id}:{tab_id}")
+                    existing_doc_data = []
+            
+            # Serialize new documents
+            new_doc_data = []
             for doc in documents:
                 doc_dict = {
                     'page_content': doc.page_content,
                     'metadata': doc.metadata
                 }
-                doc_data.append(doc_dict)
+                new_doc_data.append(doc_dict)
+            
+            # Combine existing and new documents
+            all_doc_data = existing_doc_data + new_doc_data
             
             # Store in Redis
-            documents_json = json.dumps(doc_data)
+            documents_json = json.dumps(all_doc_data)
             self.redis_client.setex(docs_key, self.session_timeout, documents_json)
             
             # Update session access
@@ -510,7 +555,7 @@ class RedisSessionManager(SessionManager):
             # Clear document cache
             self._clear_cache("docs", session_id, tab_id)
             
-            logger.info(f"Stored {len(documents)} documents for {session_id}:{tab_id}")
+            logger.info(f"Stored {len(new_doc_data)} new documents (total: {len(all_doc_data)}) for {session_id}:{tab_id}")
             return True
             
         except Exception as e:

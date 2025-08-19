@@ -22,13 +22,16 @@ from fastapi.responses import JSONResponse
 from websocket_manager import manager
 from streaming import stream_openai_response
 from pydantic import BaseModel, Field, validator
-from typing import TypeVar
-Document = TypeVar('Document')
+# Import Document class properly
+try:
+    from langchain.schema import Document
+except ImportError:
+    from langchain_core.documents import Document
 
 # Import your enhanced components
 from document_chatbot.core.enhanced_session_rag_pipeline import EnhancedSessionRAGPipeline
 from document_chatbot.core.session_manager import RedisSessionManager, SessionInfo
-from document_chatbot.utils.document_loader import DocumentLoader
+from document_chatbot.utils.enhanced_document_loader import EnhancedDocumentLoader
 from document_chatbot.utils.text_splitter import DocumentSplitter
 from document_chatbot.core.connection_manager import connection_manager, initialize_connections
 from document_chatbot.config.settings import settings
@@ -60,7 +63,12 @@ security = HTTPBearer(auto_error=False)
 # CORS Configuration
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000"],  # Frontend URL
+    allow_origins=[
+        "http://localhost:3000",    # Vite dev server default
+        "http://localhost:5173",    # Vite dev server alternative
+        "http://127.0.0.1:3000",    # Alternative localhost
+        "http://127.0.0.1:5173",    # Alternative localhost
+    ],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -151,7 +159,7 @@ class SessionStatsResponse(BaseModel):
 # Global variables
 rag_pipeline: Optional[EnhancedSessionRAGPipeline] = None
 session_manager: Optional[RedisSessionManager] = None
-document_loader: Optional[DocumentLoader] = None
+document_loader: Optional[EnhancedDocumentLoader] = None
 document_splitter: Optional[DocumentSplitter] = None
 app_start_time = time.time()
 
@@ -215,7 +223,7 @@ async def startup_event():
         initialize_connections()
         
         # Initialize document processing components
-        document_loader = DocumentLoader()
+        document_loader = EnhancedDocumentLoader()
         document_splitter = DocumentSplitter()
         logger.info("✅ Document processing components initialized")
         
@@ -233,6 +241,11 @@ async def startup_event():
             default_domain="default"
         )
         logger.info("✅ Enhanced RAG pipeline initialized")
+        
+        # Get Milvus statistics
+        logger.info("📊 Checking Milvus system status...")
+        stats = rag_pipeline.milvus_manager.get_stats()
+        logger.info(f"📊 Milvus stats: {stats}")
         
         logger.info("🎉 Document Chatbot API started successfully!")
         
@@ -435,7 +448,7 @@ async def upload_documents(
                     temp_file_path = temp_file.name
                 
                 # Process document
-                docs = document_loader.load_document(temp_file_path)
+                docs, file_metadata = document_loader.load_document(temp_file_path)
                 if docs:
                     split_docs = document_splitter.split_documents(docs)
                     all_docs.extend(split_docs)
@@ -494,6 +507,8 @@ async def upload_documents(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Document processing failed: {str(e)}"
         )
+
+
 
 @app.post("/query", response_model=QueryResponse, tags=["Knowledge Base"])
 async def query_knowledge_base(
@@ -926,4 +941,6 @@ if __name__ == "__main__":
         workers=1,  # Single worker for session consistency
         log_level="info",
         access_log=True
-    ) 
+    )
+
+ 

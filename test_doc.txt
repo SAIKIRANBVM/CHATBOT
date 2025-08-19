@@ -1,0 +1,7 @@
+Test Document Content
+    
+This is a test document to verify our document processing pipeline.
+It contains multiple sentences and should be processed correctly.
+The document loader should convert this to markdown format.
+BM25 should be able to index the keywords in this document.
+Milvus should store the embeddings as float vectors, not strings.

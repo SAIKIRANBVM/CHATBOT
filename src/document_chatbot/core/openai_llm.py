@@ -101,12 +101,38 @@ class OpenAIChat:
         if system_prompt:
             messages.append({"role": "system", "content": system_prompt})
         
-        # Add context documents
+        # Add context documents with improved prompting
         if context_docs:
-            context = "\n\n".join(doc["text"] for doc in context_docs)
+            context = "\n\n".join(doc.page_content for doc in context_docs)
+            
+            # Enhanced system prompt with few-shot examples
+            enhanced_system_prompt = f"""You are a helpful AI assistant that answers questions based on provided documents. 
+
+INSTRUCTIONS:
+1. Answer questions accurately using ONLY the information from the provided context
+2. If information is not in the context, clearly state "I don't have that information in the provided documents"
+3. Be specific and cite relevant details from the context
+4. If asked about specific terms, provide clear definitions and explanations from the context
+5. For questions about people, roles, or positions, search carefully through the entire context
+
+EXAMPLES:
+User: "Who is the president?"
+Assistant: Based on the provided documents, [specific name/title from context]. [Additional relevant details from context if available]
+
+User: "What does XYZ mean?"
+Assistant: According to the document, XYZ refers to [definition from context]. [Additional explanation if provided in context]
+
+User: "What are the tiers/levels?"
+Assistant: The document outlines the following tiers/levels: [list from context with descriptions]
+
+CONTEXT:
+{context}
+
+Answer the following question based on this context:"""
+            
             messages.append({
-                "role": "system",
-                "content": f"Use the following context to answer the question. If you don't know the answer, just say you don't know.\n\nContext:\n{context}"
+                "role": "system", 
+                "content": enhanced_system_prompt
             })
         
         # Add user query

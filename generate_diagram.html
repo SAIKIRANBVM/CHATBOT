@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Hybrid RAG System Architecture - Complete Pipeline</title>
+    <script src="https://cdn.jsdelivr.net/npm/mermaid/dist/mermaid.min.js"></script>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            margin: 20px;
+            background-color: #f5f5f5;
+        }
+        .container {
+            max-width: 1200px;
+            margin: 0 auto;
+            background-color: white;
+            padding: 20px;
+            border-radius: 8px;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+        }
+        button {
+            background-color: #4CAF50;
+            color: white;
+            padding: 10px 20px;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+            margin: 10px 0;
+            font-size: 16px;
+        }
+        button:hover {
+            background-color: #45a049;
+        }
+        #diagram {
+            margin: 20px 0;
+            overflow: auto;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>🏗️ Hybrid RAG System Architecture</h1>
+        <p><strong>Complete Pipeline:</strong> React Frontend → FastAPI → Redis/Milvus → Hybrid Retrieval → BAAI Reranker → GPT-4 → Chain-of-Thought Prompting</p>
+        <button onclick="downloadSVG()">Download SVG</button>
+        <div id="diagram" class="mermaid">
+graph TB
+    %% User Layer
+    USER["👤 User<br/>Upload & Query"]
+    
+    %% Frontend Layer
+    subgraph "🖥️ Frontend (React/TypeScript)"
+        UI["📱 React Components<br/>- ChatPanel.tsx<br/>- SourcesPanel.tsx<br/>- DocumentUpload.tsx"]
+        STORE["🗄️ Zustand Stores<br/>- Document Store<br/>- Chat Store<br/>- UI Store"]
+        API_CLIENT["🌐 API Client<br/>- Axios HTTP<br/>- File Upload<br/>- Query Submission"]
+    end
+    
+    %% Backend API Gateway
+    subgraph "⚡ FastAPI Backend (Port: 8000)"
+        API["🚪 FastAPI Gateway<br/>- CORS Middleware<br/>- Pydantic Validation<br/>- Session Routing"]
+        SESSION_API["📋 Session Manager<br/>- Create Sessions<br/>- Store Chat History<br/>- Document Metadata"]
+    end
+    
+    %% Document Processing Pipeline
+    subgraph "📄 Document Processing Pipeline"
+        DOC_INPUT["📁 File Input<br/>PDF, DOCX, TXT<br/>CSV, XLSX, Images"]
+        
+        DOC_LOADER["🔄 EnhancedDocumentLoader<br/>- PyMuPDF (PDF)<br/>- python-docx (DOCX)<br/>- pandas (CSV/Excel)<br/>- pytesseract (OCR)"]
+        
+        RAW_DOCS["📰 Raw Documents<br/>- Extract Text Content<br/>- Preserve Metadata<br/>- Clean & Normalize"]
+        
+        TEXT_SPLITTER["✂️ DocumentSplitter<br/>- Chunk Size: 1000 chars<br/>- Overlap: 200 chars<br/>- Recursive Splitting<br/>- Preserve Context"]
+        
+        CHUNKS["📦 Text Chunks<br/>- 189 chunks from doc<br/>- Metadata preserved<br/>- Ready for embedding"]
+    end
+    
+    %% Embedding & Storage
+    subgraph "🧠 Embedding & Storage"
+        EMBEDDING_MODEL["🔮 SentenceTransformer<br/>all-MiniLM-L6-v2<br/>384 dimensions<br/>CPU optimized"]
+        
+        VECTOR_EMBED["📊 Vector Embeddings<br/>- Dense representations<br/>- Semantic similarity<br/>- Batch processing"]
+        
+        BM25_INDEX["🔍 BM25 Tokenizer<br/>- Alphanumeric tokens<br/>- Term frequency<br/>- Sparse vectors"]
+    end
+    
+    %% Storage Systems
+    subgraph "💾 Storage Layer"
+        REDIS[("🔴 Redis (Port: 6380)<br/>- Session Data<br/>- Chat History<br/>- BM25 Indexes<br/>- Document Metadata")]
+        
+        MILVUS[("🗂️ Milvus Vector DB (Port: 19530)<br/>- Session Collections<br/>- Vector Embeddings<br/>- IVF_FLAT Index<br/>- Cosine Similarity")]
+        
+        MILVUS_COLLECTIONS["📚 Session Collections<br/>session_[id]_[tab]<br/>- Isolated per session<br/>- Auto-created<br/>- 64-char ID limit"]
+    end
+    
+    %% Query Processing
+    subgraph "❓ Query Processing"
+        USER_QUERY["💬 User Query<br/>Natural language<br/>Free text input"]
+        
+        COMPLEXITY_DETECTOR["🎯 Question Complexity<br/>- Simple: Direct facts<br/>- Moderate: Analysis<br/>- Complex: Reasoning"]
+        
+        QUERY_EXPANSION["🔍 Query Enhancement<br/>- Expand abbreviations<br/>- Add synonyms<br/>- Context aware"]
+    end
+    
+    %% Hybrid Retrieval System
+    subgraph "🔄 Hybrid Retrieval System"
+        MILVUS_RETRIEVER["🎯 Dense Retrieval (Milvus)<br/>- Vector similarity search<br/>- Cosine distance<br/>- Top-K results"]
+        
+        BM25_RETRIEVER["📝 Sparse Retrieval (BM25)<br/>- Keyword matching<br/>- Term frequency<br/>- Okapi BM25 algorithm"]
+        
+        RESULT_COMBINER["⚖️ Result Combiner<br/>- Merge both sources<br/>- Remove duplicates<br/>- Score normalization"]
+    end
+    
+    %% Reranking & Context
+    subgraph "🏆 Reranking & Context Building"
+        BAAI_RERANKER["🎖️ BAAI Reranker<br/>bge-reranker-v2-m3<br/>- Cross-encoder model<br/>- Relevance scoring<br/>- Top document ranking"]
+        
+        CONTEXT_BUILDER["📋 Context Builder<br/>- Combine documents<br/>- Add metadata<br/>- Format for LLM"]
+    end
+    
+    %% AI Generation
+    subgraph "🤖 AI Generation System"
+        PROMPT_SYSTEM["📝 Dynamic Prompting<br/>- Few-shot examples<br/>- Chain-of-thought<br/>- Complexity-aware templates"]
+        
+        LLM["🧠 OpenAI GPT-4.1-mini<br/>- Temperature: 0.7<br/>- Context window<br/>- Structured output"]
+        
+        RESPONSE_FORMATTER["✨ Response Formatter<br/>- Clean formatting<br/>- Remove artifacts<br/>- Preserve structure"]
+    end
+    
+    %% External Services
+    subgraph "🌐 External Services"
+        OPENAI_API["🔗 OpenAI API<br/>GPT-4.1-mini endpoint"]
+        DOCKER_SERVICES["🐳 Docker Services<br/>- MinIO (Port: 9001)<br/>- Etcd (Port: 2379)<br/>- Attu Admin (Port: 8001)"]
+    end
+    
+    %% === FLOW CONNECTIONS ===
+    
+    %% User to Frontend
+    USER --> UI
+    
+    %% Frontend Internal Flow
+    UI --> STORE
+    UI --> API_CLIENT
+    STORE --> UI
+    
+    %% Frontend to Backend
+    API_CLIENT --> API
+    
+    %% Session Management
+    API --> SESSION_API
+    SESSION_API --> REDIS
+    
+    %% Document Upload Flow
+    USER --> DOC_INPUT
+    DOC_INPUT --> DOC_LOADER
+    DOC_LOADER --> RAW_DOCS
+    RAW_DOCS --> TEXT_SPLITTER
+    TEXT_SPLITTER --> CHUNKS
+    
+    %% Embedding Pipeline
+    CHUNKS --> EMBEDDING_MODEL
+    CHUNKS --> BM25_INDEX
+    EMBEDDING_MODEL --> VECTOR_EMBED
+    
+    %% Storage Flow
+    VECTOR_EMBED --> MILVUS
+    VECTOR_EMBED --> MILVUS_COLLECTIONS
+    BM25_INDEX --> REDIS
+    CHUNKS --> REDIS
+    MILVUS --> MILVUS_COLLECTIONS
+    
+    %% Query Processing Flow
+    USER_QUERY --> COMPLEXITY_DETECTOR
+    USER_QUERY --> QUERY_EXPANSION
+    COMPLEXITY_DETECTOR --> PROMPT_SYSTEM
+    QUERY_EXPANSION --> MILVUS_RETRIEVER
+    QUERY_EXPANSION --> BM25_RETRIEVER
+    
+    %% Retrieval Flow
+    MILVUS_RETRIEVER --> MILVUS_COLLECTIONS
+    BM25_RETRIEVER --> REDIS
+    MILVUS_RETRIEVER --> RESULT_COMBINER
+    BM25_RETRIEVER --> RESULT_COMBINER
+    
+    %% Reranking Flow
+    RESULT_COMBINER --> BAAI_RERANKER
+    BAAI_RERANKER --> CONTEXT_BUILDER
+    
+    %% Generation Flow
+    CONTEXT_BUILDER --> PROMPT_SYSTEM
+    PROMPT_SYSTEM --> LLM
+    LLM --> RESPONSE_FORMATTER
+    
+    %% External API
+    LLM --> OPENAI_API
+    MILVUS --> DOCKER_SERVICES
+    
+    %% Response Flow
+    RESPONSE_FORMATTER --> API_CLIENT
+    API_CLIENT --> UI
+    UI --> USER
+    
+    %% === STYLING ===
+    classDef user fill:#ff9800,stroke:#e65100,stroke-width:3px,color:#fff
+    classDef frontend fill:#2196f3,stroke:#0d47a1,stroke-width:2px,color:#fff
+    classDef backend fill:#9c27b0,stroke:#4a148c,stroke-width:2px,color:#fff
+    classDef processing fill:#4caf50,stroke:#1b5e20,stroke-width:2px,color:#fff
+    classDef storage fill:#607d8b,stroke:#263238,stroke-width:2px,color:#fff
+    classDef retrieval fill:#ff5722,stroke:#bf360c,stroke-width:2px,color:#fff
+    classDef ai fill:#ffc107,stroke:#f57f17,stroke-width:2px,color:#000
+    classDef external fill:#e91e63,stroke:#880e4f,stroke-width:2px,color:#fff
+    
+    class USER user
+    class UI,STORE,API_CLIENT frontend
+    class API,SESSION_API backend
+    class DOC_INPUT,DOC_LOADER,RAW_DOCS,TEXT_SPLITTER,CHUNKS,EMBEDDING_MODEL,VECTOR_EMBED,BM25_INDEX processing
+    class REDIS,MILVUS,MILVUS_COLLECTIONS storage
+    class USER_QUERY,COMPLEXITY_DETECTOR,QUERY_EXPANSION,MILVUS_RETRIEVER,BM25_RETRIEVER,RESULT_COMBINER,BAAI_RERANKER,CONTEXT_BUILDER retrieval
+    class PROMPT_SYSTEM,LLM,RESPONSE_FORMATTER ai
+    class OPENAI_API,DOCKER_SERVICES external
+        </div>
+    </div>
+
+    <script>
+        mermaid.initialize({
+            startOnLoad: true,
+            theme: 'default',
+            securityLevel: 'loose',
+            flowchart: {
+                useMaxWidth: false
+            }
+        });
+
+        function downloadSVG() {
+            const svgElement = document.querySelector("#diagram svg");
+            const svgData = new XMLSerializer().serializeToString(svgElement);
+            const blob = new Blob([svgData], {type: "image/svg+xml;charset=utf-8"});
+            const url = URL.createObjectURL(blob);
+            const link = document.createElement("a");
+            link.href = url;
+            link.download = "AI_Architecture_Diagram.svg";
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+            URL.revokeObjectURL(url);
+        }
+    </script>
+</body>
+</html>
